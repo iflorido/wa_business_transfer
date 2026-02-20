@@ -1,0 +1,54 @@
+name: wa_transfer
+description: WhatsApp Business Transfer - Move all your data between Android devices
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.1.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # Nearby Connections - device discovery & transfer
+  nearby_connections: ^4.0.0
+
+  device_info_plus: ^10.1.0
+
+  # File handling
+  path_provider: ^2.1.1
+  path: ^1.8.3
+
+  # Permissions
+  permission_handler: ^11.1.0
+
+  # UI & Animations
+  flutter_animate: ^4.3.0
+
+  # Progress & State
+  provider: ^6.1.1
+  percent_indicator: ^4.2.3
+
+  # Utilities
+  uuid: ^4.2.1
+  intl: ^0.19.0
+  archive: ^3.4.9
+  crypto: ^3.0.3
+  wakelock_plus: ^1.4.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+  flutter_launcher_icons: ^0.14.1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon.png
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon.png"
+  min_sdk_android: 21
