@@ -174,7 +174,15 @@ class DiscoveryService {
   //  CONEXIÓN (desde el emisor)
   // ─────────────────────────────────────────────
 
+  bool _isConnecting = false;
+
   Future<void> connectToDevice(DiscoveredDevice device) async {
+    // Evitar múltiples llamadas simultáneas (triple requestConnection bug)
+    if (_isConnecting) {
+      debugPrint('connectToDevice: ya conectando, ignorado');
+      return;
+    }
+    _isConnecting = true;
     try {
       await _nearby.requestConnection(
         _deviceName,
@@ -205,6 +213,7 @@ class DiscoveryService {
           );
         },
         onConnectionResult: (id, status) {
+          _isConnecting = false;
           if (status == Status.CONNECTED) {
             _state.setConnectedDevice(device);
             _state.setStatus(TransferStatus.connecting);
@@ -214,10 +223,12 @@ class DiscoveryService {
           }
         },
         onDisconnected: (id) {
+          _isConnecting = false;
           _state.setError('La conexión fue interrumpida');
         },
       );
     } catch (e) {
+      _isConnecting = false;
       _state.setError('No se pudo conectar: $e');
     }
   }

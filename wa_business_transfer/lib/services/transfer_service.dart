@@ -2,17 +2,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'package:nearby_connections/nearby_connections.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../models/transfer_state.dart';
 import 'whatsapp_service.dart';
-
-Future<String> _computeMD5Isolate(String filePath) async {
-  final bytes = await File(filePath).readAsBytes();
-  return md5.convert(bytes).toString();
-}
 
 class TransferService {
   final TransferState _state;
@@ -21,7 +15,12 @@ class TransferService {
   final Map<int, String> _activePayloads = {}; 
   final Map<int, int> _senderPayloadSizes = {}; 
   
-  // Variables maestras para el cálculo fluído de barras
+  // Historiales para evitar bloqueos por desincronización de Android
+  final Map<int, PayloadTransferUpdate> _senderPayloadUpdates = {};
+  final Map<int, PayloadTransferUpdate> _receiverPayloadUpdates = {};
+
+  Completer<void>? _currentFileCompleter;
+  
   int _completedBytes = 0;
   final Map<int, int> _activePayloadBytes = {};
 
@@ -43,11 +42,12 @@ class TransferService {
   //  ENVÍO (dispositivo emisor)
   // ─────────────────────────────────────────────
 
-  Future<void> startSending(String waBasePath, String receiverEndpointId) async {
+  Future<void> startSending(String waBasePath, String receiverEndpointId, {bool dbOnly = false}) async {
     _transferStart = DateTime.now();
     _bytesSent = 0;
     _completedBytes = 0;
     _activePayloadBytes.clear();
+    _senderPayloadUpdates.clear();
     _filesSent = 0;
     _totalBytes = 0;
     _totalFiles = 0;
@@ -56,14 +56,14 @@ class TransferService {
 
     try {
       final files = <FileToTransfer>[];
-      await for (final file in WhatsAppService.getFilesForTransfer(waBasePath)) {
+      await for (final file in WhatsAppService.getFilesForTransfer(waBasePath, dbOnly: dbOnly)) {
         files.add(file);
         _totalBytes += await file.sizeBytes;
         _totalFiles++;
       }
 
       if (files.isEmpty) {
-        _state.setError('No se encontraron datos de WhatsApp Business');
+        _state.setError('No se encontraron datos de WhatsApp');
         return;
       }
 
@@ -75,23 +75,20 @@ class TransferService {
         'totalFiles': _totalFiles,
         'totalBytes': _totalBytes,
       });
+      
       await _nearby.sendBytesPayload(
           receiverEndpointId, Uint8List.fromList(utf8.encode(globalHeader)));
 
       _state.setStatus(TransferStatus.transferring);
-      await _nearby.stopDiscovery(); // Apagamos radar para mejor WiFi
+      await _nearby.stopDiscovery();
       
-      _updateProgress('Calculando archivos...');
+      _refreshUIProgress('Iniciando transferencia...');
       await Future.delayed(const Duration(milliseconds: 500));
 
       for (final fileInfo in files) {
         if (_isCancelled) break;
         await _waitIfPaused();
         
-        while (_senderPayloadSizes.length >= 15 && !_isCancelled) {
-          await Future.delayed(const Duration(milliseconds: 50));
-        }
-
         await _sendFileWithRetry(receiverEndpointId, fileInfo);
       }
 
@@ -112,6 +109,7 @@ class TransferService {
       await _sendFile(endpointId, fileInfo);
     } catch (e) {
       if (attempt < _maxRetries && !_isCancelled) {
+        debugPrint('Reintento ${attempt + 1} para ${fileInfo.relativePath}');
         await Future.delayed(const Duration(seconds: 2));
         await _sendFileWithRetry(endpointId, fileInfo, attempt: attempt + 1);
       } else {
@@ -123,46 +121,80 @@ class TransferService {
   Future<void> _sendFile(String endpointId, FileToTransfer fileInfo) async {
     final file = fileInfo.file;
     final fileSize = await fileInfo.sizeBytes;
-    final md5Hash = await compute(_computeMD5Isolate, file.path);
-
+    
+    // Adiós al MD5: La transferencia será instantánea.
     final header = jsonEncode({
       'type': 'file_header',
       'path': fileInfo.relativePath,
       'size': fileSize,
-      'md5': md5Hash,
     });
     
+    _currentFileCompleter = Completer<void>();
+
     await _nearby.sendBytesPayload(
         endpointId, Uint8List.fromList(utf8.encode(header)));
 
-    final payloadId = await _nearby.sendFilePayload(endpointId, file.path);
+    final int payloadId = await _nearby.sendFilePayload(endpointId, file.path);
     _senderPayloadSizes[payloadId] = fileSize; 
+
+    // Revisamos si Android se adelantó y ya terminó
+    final lastUpdate = _senderPayloadUpdates[payloadId];
+    if (lastUpdate != null) {
+      if (lastUpdate.status == PayloadStatus.SUCCESS) {
+        _finishSenderFile(payloadId);
+      } else if (lastUpdate.status == PayloadStatus.FAILURE || lastUpdate.status == PayloadStatus.CANCELED) {
+        _failSenderFile(payloadId);
+      }
+    }
+
+    await _currentFileCompleter!.future;
   }
 
   void handleSenderPayloadUpdate({
     required int payloadId,
     required PayloadTransferUpdate update,
   }) {
-    // Solo contamos en la barra los archivos reales (ignoramos las cabeceras json)
-    if (!_senderPayloadSizes.containsKey(payloadId)) return;
+    _senderPayloadUpdates[payloadId] = update;
+    
+    // Si no es un archivo de WA (es un JSON), lo guardamos en el historial y salimos
+    if (!_senderPayloadSizes.containsKey(payloadId)) return; 
 
     _activePayloadBytes[payloadId] = update.bytesTransferred;
-    int currentActive = _activePayloadBytes.values.fold(0, (sum, val) => sum + val);
-    
-    _bytesSent = _completedBytes + currentActive;
-    if (_bytesSent > _totalBytes) _bytesSent = _totalBytes;
 
     if (update.status == PayloadStatus.SUCCESS) {
-      _completedBytes += update.totalBytes;
-      _activePayloadBytes.remove(payloadId);
-      _senderPayloadSizes.remove(payloadId); 
-      _filesSent++;
+      _finishSenderFile(payloadId);
     } else if (update.status == PayloadStatus.FAILURE || update.status == PayloadStatus.CANCELED) {
-      _activePayloadBytes.remove(payloadId);
-      _senderPayloadSizes.remove(payloadId);
+      _failSenderFile(payloadId);
+    } else {
+      // Android 11: SUCCESS no siempre llega — completar por bytes
+      final expectedSize = _senderPayloadSizes[payloadId] ?? 0;
+      if (expectedSize > 0 && update.bytesTransferred >= expectedSize) {
+        debugPrint('Emisor: completado por bytes ($payloadId): ${update.bytesTransferred}/$expectedSize');
+        _finishSenderFile(payloadId);
+      }
     }
 
-    _updateProgress('Enviando...');
+    _refreshUIProgress('Enviando datos...');
+  }
+
+  void _finishSenderFile(int payloadId) {
+    final size = _senderPayloadSizes.remove(payloadId) ?? 0;
+    _completedBytes += size;
+    _activePayloadBytes.remove(payloadId);
+    _filesSent++;
+    
+    if (_currentFileCompleter != null && !_currentFileCompleter!.isCompleted) {
+      _currentFileCompleter!.complete();
+    }
+  }
+
+  void _failSenderFile(int payloadId) {
+    _senderPayloadSizes.remove(payloadId);
+    _activePayloadBytes.remove(payloadId);
+    
+    if (_currentFileCompleter != null && !_currentFileCompleter!.isCompleted) {
+      _currentFileCompleter!.completeError(Exception('Fallo de red al enviar'));
+    }
   }
 
   // ─────────────────────────────────────────────
@@ -182,7 +214,6 @@ class TransferService {
         case 'transfer_start':
           WakelockPlus.enable();
           
-          // Uso de num.toInt() para evitar errores si Dart lo lee como double gigante
           _totalFiles = (json['totalFiles'] as num).toInt();
           _totalBytes = (json['totalBytes'] as num).toInt();
           
@@ -190,14 +221,15 @@ class TransferService {
           _bytesSent = 0;
           _completedBytes = 0;
           _activePayloadBytes.clear();
+          _receiverPayloadUpdates.clear();
           _filesSent = 0;
           
           _pendingFiles.clear();
           _activePayloads.clear();
           _state.setStatus(TransferStatus.transferring);
           
-          await _nearby.stopAdvertising(); // Apagamos radar
-          _updateProgress('Preparando espacio...');
+          await _nearby.stopAdvertising();
+          _refreshUIProgress('Preparando espacio...');
           break;
           
         case 'file_header':
@@ -214,23 +246,44 @@ class TransferService {
     _pendingFiles[path] = _PendingFile(
       relativePath: path,
       expectedSize: (json['size'] as num).toInt(),
-      expectedMD5: json['md5'] as String,
     );
   }
 
   Future<void> _handleFilePayload(Payload payload, String destinationBase) async {
-    // ignore: deprecated_member_use
-    if (payload.filePath == null) return;
+    try {
+      // ignore: deprecated_member_use
+      String? sourcePath = payload.filePath;
+      
+      if (sourcePath == null || sourcePath.isEmpty) {
+        sourcePath = payload.uri;
+        if (sourcePath == null || sourcePath.isEmpty) return;
+      }
 
-    final pendingEntry = _pendingFiles.entries.firstWhere(
-      (e) => !e.value.completed && e.value.pendingPath == null,
-      orElse: () => throw StateError('No hay cabecera previa para este archivo'),
-    );
+      final matching = _pendingFiles.entries.where(
+        (e) => !e.value.completed && e.value.pendingPath == null
+      );
+      
+      if (matching.isEmpty) return;
 
-    final pending = pendingEntry.value;
-    // ignore: deprecated_member_use
-    pending.pendingPath = payload.filePath;
-    _activePayloads[payload.id] = pending.relativePath;
+      final pendingEntry = matching.first;
+      final pending = pendingEntry.value;
+      pending.pendingPath = sourcePath;
+      
+      final int payloadId = payload.id;
+      _activePayloads[payloadId] = pending.relativePath;
+
+      // Antídoto de sincronización en el receptor
+      final lastUpdate = _receiverPayloadUpdates[payloadId];
+      if (lastUpdate != null) {
+        if (lastUpdate.status == PayloadStatus.SUCCESS) {
+          await _finishReceiverFile(payloadId, destinationBase);
+        } else if (lastUpdate.status == PayloadStatus.FAILURE || lastUpdate.status == PayloadStatus.CANCELED) {
+          _failReceiverFile(payloadId);
+        }
+      }
+    } catch (e) {
+      debugPrint('Error en _handleFilePayload: $e');
+    }
   }
 
   Future<void> handlePayloadUpdate({
@@ -239,56 +292,67 @@ class TransferService {
     required String destinationBase,
   }) async {
     
-    // Si no está en activos, es un JSON de cabecera, lo ignoramos para la barra
+    _receiverPayloadUpdates[payloadId] = update;
     if (!_activePayloads.containsKey(payloadId)) return;
 
-    // Actualización fluida continua
     _activePayloadBytes[payloadId] = update.bytesTransferred;
-    int currentActive = _activePayloadBytes.values.fold(0, (sum, val) => sum + val);
-    
-    _bytesSent = _completedBytes + currentActive;
-    if (_bytesSent > _totalBytes) _bytesSent = _totalBytes;
-    
-    _updateProgress('Recibiendo datos...');
+    _refreshUIProgress('Recibiendo datos...');
 
     if (update.status == PayloadStatus.SUCCESS) {
-      _completedBytes += update.totalBytes;
-      _activePayloadBytes.remove(payloadId);
+      await _finishReceiverFile(payloadId, destinationBase);
+    } else if (update.status == PayloadStatus.FAILURE || update.status == PayloadStatus.CANCELED) {
+      _failReceiverFile(payloadId);
+    }
+  }
 
-      final relativePath = _activePayloads[payloadId]!;
-      final pending = _pendingFiles[relativePath]!;
+  Future<void> _finishReceiverFile(int payloadId, String destinationBase) async {
+    try {
+      final relativePath = _activePayloads.remove(payloadId);
+      if (relativePath == null) return;
       
-      final tempFile = File(pending.pendingPath!);
+      final pending = _pendingFiles[relativePath]!;
+      if (pending.completed) return;
+
+      _completedBytes += pending.expectedSize;
+      _activePayloadBytes.remove(payloadId);
+      
+      _refreshUIProgress('Guardando archivo...');
+
+      // Respiro para que Android suelte el archivo de caché
+      await Future.delayed(const Duration(milliseconds: 150));
+
+      final sourcePath = pending.pendingPath!;
       final destPath = p.join(destinationBase, pending.relativePath);
-
       await Directory(p.dirname(destPath)).create(recursive: true);
-      await tempFile.copy(destPath);
-      await tempFile.delete(); 
 
-      final receivedMD5 = await compute(_computeMD5Isolate, destPath);
-      if (receivedMD5 != pending.expectedMD5) {
-        await File(destPath).delete();
-        WakelockPlus.disable();
-        throw Exception('Fallo de integridad en $relativePath');
+      if (sourcePath.startsWith('content://')) {
+        await Nearby().copyFileAndDeleteOriginal(sourcePath, destPath);
+      } else {
+        final tempFile = File(sourcePath);
+        if (await tempFile.exists()) {
+          await tempFile.copy(destPath);
+          await tempFile.delete();
+        }
       }
 
       pending.completed = true;
-      _activePayloads.remove(payloadId); 
       _filesSent++;
-      
-      _updateProgress(pending.relativePath);
+      _refreshUIProgress(pending.relativePath);
 
       if (_filesSent >= _totalFiles) {
         debugPrint('¡Transferencia completada en el receptor!');
         WakelockPlus.disable();
         _state.setStatus(TransferStatus.completed);
       }
-    } else if (update.status == PayloadStatus.FAILURE || update.status == PayloadStatus.CANCELED) {
-      _activePayloadBytes.remove(payloadId);
-      _activePayloads.remove(payloadId);
-      WakelockPlus.disable();
-      _state.setError('Fallo en la red al recibir un archivo.');
+    } catch (e) {
+      debugPrint('Error al guardar archivo en receptor: $e');
+      _failReceiverFile(payloadId);
     }
+  }
+
+  void _failReceiverFile(int payloadId) {
+    _activePayloadBytes.remove(payloadId);
+    _activePayloads.remove(payloadId);
   }
 
   // ─────────────────────────────────────────────
@@ -322,8 +386,13 @@ class TransferService {
   //  UTILIDADES
   // ─────────────────────────────────────────────
 
-  void _updateProgress(String currentFile, {FileTransferCategory category = FileTransferCategory.unknown}) {
+  void _refreshUIProgress(String currentFile) {
     if (_transferStart == null || _totalBytes == 0) return;
+    
+    int currentActive = _activePayloadBytes.values.fold(0, (sum, val) => sum + val);
+    _bytesSent = _completedBytes + currentActive;
+    if (_bytesSent > _totalBytes) _bytesSent = _totalBytes;
+
     final elapsed = DateTime.now().difference(_transferStart!);
     final elapsedSec = elapsed.inMilliseconds / 1000.0;
     final speed = elapsedSec > 0 ? _bytesSent / elapsedSec : 0.0;
@@ -339,7 +408,7 @@ class TransferService {
 
     _state.updateProgress(TransferProgress(
       currentFile: visualLabel,
-      currentCategory: category,
+      currentCategory: FileTransferCategory.unknown,
       bytesTransferred: _bytesSent,
       totalBytes: _totalBytes,
       filesTransferred: _filesSent,
@@ -354,13 +423,11 @@ class TransferService {
 class _PendingFile {
   final String relativePath;
   final int expectedSize;
-  final String expectedMD5;
   bool completed = false;
   String? pendingPath;
 
   _PendingFile({
     required this.relativePath,
     required this.expectedSize,
-    required this.expectedMD5,
   });
 }

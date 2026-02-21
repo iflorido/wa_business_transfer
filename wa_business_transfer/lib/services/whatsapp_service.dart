@@ -138,7 +138,7 @@ class WhatsAppService {
   //  ARCHIVOS A TRANSFERIR
   // ─────────────────────────────────────────────────────────
 
-  static Stream<FileToTransfer> getFilesForTransfer(String basePath) async* {
+  static Stream<FileToTransfer> getFilesForTransfer(String basePath, {bool dbOnly = false}) async* {
     // 1. Bases de datos (Databases/)
     final dbDir = Directory(p.join(basePath, _databasesSubfolder));
     if (await dbDir.exists()) {
@@ -182,24 +182,26 @@ class WhatsAppService {
       }
     }
 
-    // 4. Media
-    final mediaDir = Directory(p.join(basePath, 'Media'));
-    if (await mediaDir.exists()) {
-      await for (final entity in mediaDir.list(recursive: true)) {
-        if (entity is File) {
-          yield FileToTransfer(
-            file: entity,
-            relativePath: _relPath(entity.path, basePath),
-            priority: TransferPriority.normal,
-            category: FileCategory.media,
-          );
+    // 4. Media (omitida si dbOnly=true)
+    if (!dbOnly) {
+      final mediaDir = Directory(p.join(basePath, 'Media'));
+      if (await mediaDir.exists()) {
+        await for (final entity in mediaDir.list(recursive: true)) {
+          if (entity is File) {
+            yield FileToTransfer(
+              file: entity,
+              relativePath: _relPath(entity.path, basePath),
+              priority: TransferPriority.normal,
+              category: FileCategory.media,
+            );
+          }
         }
       }
     }
   }
 
   static String _relPath(String filePath, String basePath) =>
-      p.join(p.basename(basePath), p.relative(filePath, from: basePath));
+      p.relative(filePath, from: basePath);
 
   static Future<({int totalBytes, int totalFiles})> calculateTransferSize(
       String basePath) async {

@@ -20,6 +20,7 @@ class _SenderScreenState extends State<SenderScreen> {
   late final DiscoveryService _discovery;
   late final TransferService  _transfer;
   bool    _isPaused = false;
+  bool    _dbOnly   = false;   // true = solo conversaciones, sin media
   String? _waBasePath;         // ruta del backup de WA detectada
   BackupTriggerPhase? _backupPhase;
 
@@ -31,6 +32,8 @@ class _SenderScreenState extends State<SenderScreen> {
     _discovery = DiscoveryService(state);
     _transfer  = TransferService(state);
     _discovery.onConnectionAccepted = _onConnectionAccepted;
+    // CRÍTICO: asignar transferService ANTES de cualquier conexión
+    _discovery.transferService = _transfer;
 
     // Paso 0: buscar/generar backup nada más entrar
     WidgetsBinding.instance.addPostFrameCallback((_) => _step0_initBackup());
@@ -115,7 +118,7 @@ class _SenderScreenState extends State<SenderScreen> {
       debugPrint('ERROR: connectedDevice es null');
       return;
     }
-    await _transfer.startSending(_waBasePath!, device.id);
+    await _transfer.startSending(_waBasePath!, device.id, dbOnly: _dbOnly);
   }
 
   // ─────────────────────────────────────────────────────────
@@ -167,6 +170,8 @@ class _SenderScreenState extends State<SenderScreen> {
       case TransferStatus.backupDetected:
         return _BackupReadyView(
           summary: state.backupSummary!,
+          dbOnly: _dbOnly,
+          onDbOnlyChanged: (v) => setState(() => _dbOnly = v),
           onContinue: _step1_startDiscovery,
         );
 
@@ -269,8 +274,8 @@ class _WaitingBackupView extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(16),
             decoration: glassDecoration(
-              borderColor: AppTheme.warning.withOpacity(0.3),
-              tint: AppTheme.warning.withOpacity(0.06),
+              borderColor: AppTheme.warning.withValues(alpha: 0.3),
+              tint: AppTheme.warning.withValues(alpha: 0.06),
             ),
             child: Row(
               children: [
@@ -282,7 +287,7 @@ class _WaitingBackupView extends StatelessWidget {
                     'Detección automática activa. '
                     'Cuando WA termine el backup, continuaremos aquí.',
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: AppTheme.warning.withOpacity(0.9),
+                          color: AppTheme.warning.withValues(alpha: 0.9),
                           fontSize: 12,
                         ),
                   ),
@@ -299,8 +304,15 @@ class _WaitingBackupView extends StatelessWidget {
 /// Paso 0-B: Backup detectado → mostrar resumen y continuar
 class _BackupReadyView extends StatelessWidget {
   final BackupSummary summary;
+  final bool dbOnly;
+  final ValueChanged<bool> onDbOnlyChanged;
   final VoidCallback onContinue;
-  const _BackupReadyView({required this.summary, required this.onContinue});
+  const _BackupReadyView({
+    required this.summary,
+    required this.dbOnly,
+    required this.onDbOnlyChanged,
+    required this.onContinue,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -314,8 +326,8 @@ class _BackupReadyView extends StatelessWidget {
             width: 80, height: 80,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: AppTheme.success.withOpacity(0.1),
-              border: Border.all(color: AppTheme.success.withOpacity(0.4)),
+              color: AppTheme.success.withValues(alpha: 0.1),
+              border: Border.all(color: AppTheme.success.withValues(alpha: 0.4)),
               boxShadow: glowShadow(AppTheme.success, blur: 30, opacity: 0.25),
             ),
             child: const Icon(Icons.check_rounded,
@@ -331,7 +343,7 @@ class _BackupReadyView extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.all(20),
             decoration: glassDecoration(
-              borderColor: AppTheme.accentSend.withOpacity(0.3),
+              borderColor: AppTheme.accentSend.withValues(alpha: 0.3),
               shadows: glowShadow(AppTheme.accentSend, blur: 20, opacity: 0.1),
             ),
             child: Column(
@@ -372,7 +384,46 @@ class _BackupReadyView extends StatelessWidget {
                   color: AppTheme.textDim, fontSize: 12, height: 1.6),
           ),
 
-          const SizedBox(height: 36),
+          const SizedBox(height: 24),
+
+          // Toggle: solo conversaciones
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: AppTheme.glass,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppTheme.glassBorder),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.chat_bubble_outline_rounded,
+                    color: AppTheme.textSecondary, size: 20),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Solo conversaciones',
+                          style: TextStyle(
+                              color: AppTheme.textPrimary,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14)),
+                      Text('Sin fotos, vídeos ni archivos',
+                          style: TextStyle(
+                              color: AppTheme.textSecondary, fontSize: 12)),
+                    ],
+                  ),
+                ),
+                Switch(
+                  value: dbOnly,
+                  onChanged: onDbOnlyChanged,
+                  activeColor: AppTheme.accentSend,
+                ),
+              ],
+            ),
+          ).animate(delay: 250.ms).fadeIn(),
+
+          const SizedBox(height: 20),
 
           // Botón continuar
           _PrimaryButton(
@@ -495,7 +546,7 @@ class _TransferringView extends StatelessWidget {
                     ? progress.bytesTransferred / progress.totalBytes 
                     : 0.0,
                 minHeight: 14,
-                backgroundColor: AppTheme.accentSend.withOpacity(0.15),
+                backgroundColor: AppTheme.accentSend.withValues(alpha: 0.15),
                 valueColor: AlwaysStoppedAnimation<Color>(AppTheme.accentSend),
               ),
             ),
@@ -530,7 +581,7 @@ class _TransferringView extends StatelessWidget {
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
                   decoration: BoxDecoration(
-                    color: AppTheme.error.withOpacity(0.1),
+                    color: AppTheme.error.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: const Text('Cancelar',
@@ -566,8 +617,8 @@ class _DoneView extends StatelessWidget {
               width: 100, height: 100,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: AppTheme.success.withOpacity(0.1),
-                border: Border.all(color: AppTheme.success.withOpacity(0.4)),
+                color: AppTheme.success.withValues(alpha: 0.1),
+                border: Border.all(color: AppTheme.success.withValues(alpha: 0.4)),
                 boxShadow: glowShadow(AppTheme.success, blur: 40, opacity: 0.3),
               ),
               child: const Icon(Icons.check_rounded,
@@ -626,8 +677,8 @@ class _ErrorView extends StatelessWidget {
               width: 80, height: 80,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: AppTheme.error.withOpacity(0.1),
-                border: Border.all(color: AppTheme.error.withOpacity(0.4)),
+                color: AppTheme.error.withValues(alpha: 0.1),
+                border: Border.all(color: AppTheme.error.withValues(alpha: 0.4)),
               ),
               child: const Icon(Icons.error_outline_rounded,
                   color: AppTheme.error, size: 40),
@@ -767,9 +818,9 @@ class _PhaseIndicator extends StatelessWidget {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: isDone
-                      ? AppTheme.success.withOpacity(0.15)
+                      ? AppTheme.success.withValues(alpha: 0.15)
                       : isActive
-                          ? AppTheme.accentSend.withOpacity(0.15)
+                          ? AppTheme.accentSend.withValues(alpha: 0.15)
                           : AppTheme.glass,
                   border: Border.all(
                     color: isDone
@@ -973,8 +1024,8 @@ class _SpinningIconState extends State<_SpinningIcon>
         width: 72, height: 72,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: widget.color.withOpacity(0.1),
-          border: Border.all(color: widget.color.withOpacity(0.4), width: 2),
+          color: widget.color.withValues(alpha: 0.1),
+          border: Border.all(color: widget.color.withValues(alpha: 0.4), width: 2),
           boxShadow: glowShadow(widget.color, blur: 24, opacity: 0.25),
         ),
         child: Icon(Icons.autorenew_rounded, color: widget.color, size: 36),
@@ -1033,11 +1084,11 @@ class _RadarPainter extends CustomPainter {
       final p = (t + i / 3) % 1.0;
       canvas.drawCircle(c, maxR * p,
           Paint()
-            ..color = color.withOpacity((1 - p) * 0.4)
+            ..color = color.withValues(alpha: (1 - p) * 0.4)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.5);
     }
-    canvas.drawCircle(c, 8, Paint()..color = color.withOpacity(0.9));
+    canvas.drawCircle(c, 8, Paint()..color = color.withValues(alpha: 0.9));
   }
 
   @override
@@ -1053,7 +1104,7 @@ class _SenderBg extends StatelessWidget {
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             gradient: RadialGradient(colors: [
-              AppTheme.accentSend.withOpacity(0.08),
+              AppTheme.accentSend.withValues(alpha: 0.08),
               Colors.transparent,
             ]),
           ),
