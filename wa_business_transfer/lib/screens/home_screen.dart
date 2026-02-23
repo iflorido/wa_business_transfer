@@ -6,6 +6,7 @@ import '../theme/app_theme.dart';
 import '../services/permission_service.dart';
 import 'sender_screen.dart';
 import 'receiver_screen.dart';
+import 'about_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -66,16 +67,37 @@ class _HomeScreenState extends State<HomeScreen> {
 
                 const Spacer(),
 
-                // Footer note
+                // Footer
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 32),
-                  child: Text(
-                    'Mantén ambos dispositivos cerca durante la transferencia',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          fontSize: 12,
-                          color: AppTheme.textDim,
+                  padding: const EdgeInsets.only(bottom: 28),
+                  child: Column(
+                    children: [
+                      Text(
+                        'Mantén ambos dispositivos cerca durante la transferencia',
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontSize: 12, color: AppTheme.textDim),
+                      ),
+                      const SizedBox(height: 16),
+                      GestureDetector(
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(builder: (_) => const AboutScreen()),
                         ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Icons.info_outline_rounded,
+                                size: 14, color: AppTheme.textDim),
+                            const SizedBox(width: 6),
+                            Text('Acerca de · Automa Works',
+                                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                                      fontSize: 12,
+                                      color: AppTheme.textDim)),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ).animate(delay: 500.ms).fadeIn(),
               ],

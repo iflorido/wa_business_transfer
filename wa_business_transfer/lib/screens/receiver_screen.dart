@@ -20,6 +20,7 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
   late final TransferService _transfer;
   String? _pendingDeviceId;
   String? _destinationBase;
+  bool _instructionsAccepted = false;
 
   @override
   void initState() {
@@ -35,8 +36,8 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
       if (mounted) setState(() => _pendingDeviceId = deviceId);
     };
 
-    _startAdvertising();
     _prepareDestination();
+    // Advertising starts only after user accepts instructions
   }
 
   Future<void> _startAdvertising() async {
@@ -46,6 +47,11 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
   Future<void> _prepareDestination() async {
     _destinationBase = await WhatsAppService.prepareDestinationBasePath();
     _discovery.destinationBase = _destinationBase;
+  }
+
+  Future<void> _acceptInstructions() async {
+    setState(() => _instructionsAccepted = true);
+    await _startAdvertising();
   }
 
   Future<void> _acceptConnection() async {
@@ -172,6 +178,10 @@ class _ReceiverScreenState extends State<ReceiverScreen> {
           _startAdvertising();
         },
       );
+    }
+
+    if (!_instructionsAccepted) {
+      return _InstructionsView(onContinue: _acceptInstructions);
     }
 
     return const _WaitingView();
@@ -724,6 +734,176 @@ class _ReceiverBackground extends StatelessWidget {
             Colors.transparent,
           ]),
         ),
+      ),
+    );
+  }
+}
+// ═══════════════════════════════════════════════════════
+//  INSTRUCCIONES PRE-TRANSFERENCIA
+// ═══════════════════════════════════════════════════════
+
+class _InstructionsView extends StatelessWidget {
+  final VoidCallback onContinue;
+  const _InstructionsView({required this.onContinue});
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SizedBox(height: 8),
+
+          // Título
+          Text('Antes de empezar',
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          Text('Sigue estos pasos para que la restauración funcione correctamente.',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: AppTheme.textSecondary)),
+
+          const SizedBox(height: 24),
+
+          const _StepCard(
+            number: '1',
+            icon: Icons.download_rounded,
+            color: AppTheme.accentReceive,
+            title: 'WhatsApp Business instalado',
+            description:
+                'Asegúrate de que WhatsApp Business está instalado en este dispositivo '
+                'antes de continuar. La app debe estar instalada para que las carpetas '
+                'de destino existan.',
+          ),
+
+          const _StepCard(
+            number: '2',
+            icon: Icons.wifi_tethering_rounded,
+            color: AppTheme.accentSend,
+            title: 'Mantén las pantallas encendidas',
+            description:
+                'Durante toda la transferencia, mantén ambos dispositivos con la pantalla '
+                'encendida y la app en primer plano. Bloquear el teléfono puede interrumpir la conexión.',
+          ),
+
+          const _StepCard(
+            number: '3',
+            icon: Icons.phonelink_erase_rounded,
+            color: AppTheme.warning,
+            title: 'Después de recibir: reinstala WA',
+            description:
+                'Una vez completada la transferencia:'
+                '① Desinstala WhatsApp Business'
+                '② Vuelve a instalarlo desde Play Store'
+                '③ Introduce tu número de teléfono'
+                '④ Acepta restaurar la copia de seguridad',
+          ),
+
+          const _StepCard(
+            number: '4',
+            icon: Icons.lock_outline_rounded,
+            color: AppTheme.textSecondary,
+            title: 'Mismo número de teléfono',
+            description:
+                'WhatsApp Business solo restaura si introduces el mismo número '
+                'de teléfono que tenía el dispositivo de origen. Sin esto, '
+                'no podrá descifrar el backup.',
+          ),
+
+          const SizedBox(height: 28),
+
+          // Botón continuar
+          GestureDetector(
+            onTap: onContinue,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              decoration: BoxDecoration(
+                gradient: AppTheme.receiveGradient,
+                borderRadius: BorderRadius.circular(16),
+                boxShadow: glowShadow(AppTheme.accentReceive, blur: 20, opacity: 0.3),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(Icons.check_circle_outline_rounded,
+                      color: Colors.white, size: 20),
+                  SizedBox(width: 10),
+                  Text('Entendido, comenzar recepción',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 15)),
+                ],
+              ),
+            ),
+          ).animate(delay: 300.ms).fadeIn().slideY(begin: 0.1, end: 0),
+
+          const SizedBox(height: 16),
+        ],
+      ).animate().fadeIn(duration: 400.ms),
+    );
+  }
+}
+
+class _StepCard extends StatelessWidget {
+  final String number;
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String description;
+
+  const _StepCard({
+    required this.number,
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.description,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(16),
+      decoration: glassDecoration(
+        borderColor: color.withValues(alpha: 0.25),
+        tint: color.withValues(alpha: 0.04),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Número + icono
+          Container(
+            width: 44, height: 44,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: color.withValues(alpha: 0.12),
+              border: Border.all(color: color.withValues(alpha: 0.35)),
+            ),
+            child: Icon(icon, color: color, size: 20),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: const TextStyle(
+                        color: AppTheme.textPrimary,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14)),
+                const SizedBox(height: 5),
+                Text(description,
+                    style: const TextStyle(
+                        color: AppTheme.textSecondary,
+                        fontSize: 12,
+                        height: 1.6)),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

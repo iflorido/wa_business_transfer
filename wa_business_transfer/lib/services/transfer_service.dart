@@ -26,6 +26,7 @@ class TransferService {
 
   bool _isPaused = false;
   bool _isCancelled = false;
+  final List<String> _skippedFiles = [];
   final Map<String, _PendingFile> _pendingFiles = {};
 
   DateTime? _transferStart;
@@ -52,6 +53,7 @@ class TransferService {
     _totalBytes = 0;
     _totalFiles = 0;
     _isCancelled = false;
+    _skippedFiles.clear();
     _isPaused = false;
 
     try {
@@ -93,8 +95,22 @@ class TransferService {
       }
 
       if (!_isCancelled) {
+        // Notificar al receptor que el emisor ha terminado (incluyendo archivos saltados)
+        final endMsg = jsonEncode({
+          'type': 'transfer_end',
+          'filesSent': _filesSent,
+          'filesSkipped': _skippedFiles.length,
+        });
+        try {
+          await _nearby.sendBytesPayload(
+              receiverEndpointId, Uint8List.fromList(utf8.encode(endMsg)));
+          debugPrint('transfer_end enviado al receptor');
+          // Esperar a que el receptor procese el transfer_end antes de cerrar
+          await Future.delayed(const Duration(seconds: 4));
+        } catch (_) {}
+        
         _state.setStatus(TransferStatus.completed);
-        debugPrint('Transferencia completada: $_filesSent archivos');
+        debugPrint('Transferencia completada: $_filesSent archivos enviados, ${_skippedFiles.length} saltados');
       }
     } catch (e) {
       debugPrint('Error en startSending: $e');
@@ -166,10 +182,9 @@ class TransferService {
     } else if (update.status == PayloadStatus.FAILURE || update.status == PayloadStatus.CANCELED) {
       _failSenderFile(payloadId);
     } else {
-      // Android 11: SUCCESS no siempre llega — completar por bytes
       final expectedSize = _senderPayloadSizes[payloadId] ?? 0;
       if (expectedSize > 0 && update.bytesTransferred >= expectedSize) {
-        debugPrint('Emisor: completado por bytes ($payloadId): ${update.bytesTransferred}/$expectedSize');
+        debugPrint('Emisor: completado por bytes ($payloadId)');
         _finishSenderFile(payloadId);
       }
     }
@@ -211,6 +226,17 @@ class TransferService {
       final json = jsonDecode(utf8.decode(data));
 
       switch (json['type']) {
+        case 'transfer_end':
+          // El emisor terminó — completar aunque queden archivos pendientes
+          final pendingCount = _pendingFiles.values.where((f) => !f.completed).length;
+          debugPrint('transfer_end recibido. Pendientes aún: $pendingCount — esperando ${const Duration(seconds: 2).inSeconds}s y completando');
+          await Future.delayed(const Duration(seconds: 2));
+          if (_state.status != TransferStatus.completed) {
+            WakelockPlus.disable();
+            _state.setStatus(TransferStatus.completed);
+          }
+          break;
+
         case 'transfer_start':
           WakelockPlus.enable();
           
